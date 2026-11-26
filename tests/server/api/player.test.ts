@@ -116,7 +116,7 @@ describe("POST /api/player/next", () => {
 
     const res = await finish({ queueItemId: playing.id })
 
-    expect(await readJson(res)).toEqual({ ok: true })
+    expect(await readJson(res)).toMatchObject({ ok: true, current: { title: "Siguiente" }, upNext: 0 })
     expect(await queueTitles(me.id)).toEqual(["Siguiente"])
     expect(await historyTitles(me.id)).toEqual(["Sonando"])
     expect((await readJson(await now())).current.title).toBe("Siguiente")

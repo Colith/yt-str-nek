@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation"
 import { getSession, hasRole, ADMIN_ROLES } from "@/lib/auth"
+import { defaultPathForRole } from "@/lib/navigation"
 import { getAvatarUrl } from "@/lib/avatars"
 import { SITE } from "@/lib/site"
 import { UsersManager } from "@/components/users/users-manager"
@@ -13,7 +14,7 @@ export const metadata = {
 export default async function UsersPage() {
   const session = await getSession()
   if (!session) redirect("/login?callbackUrl=/users")
-  if (!hasRole(session, ADMIN_ROLES)) redirect("/mod")
+  if (!hasRole(session, ADMIN_ROLES)) redirect(defaultPathForRole(session.role))
 
   const avatarUrl = await getAvatarUrl(session.id)
 

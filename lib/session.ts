@@ -23,8 +23,8 @@ export interface SessionUser {
  * - mod:      panel y reproductor
  * - streamer: su propio panel y su reproductor
  *
- * El rol viaja dentro del JWT, por eso vive aquí y no en lib/auth: el proxy
- * necesita comprobarlo sin arrastrar Prisma.
+ * El rol del JWT se conserva por compatibilidad. Las páginas y las APIs
+ * consultan los permisos actuales en la base de datos.
  */
 export const ROLES = ["admin", "mod", "streamer"] as const
 export type Role = (typeof ROLES)[number]

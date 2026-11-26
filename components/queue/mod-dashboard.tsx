@@ -14,7 +14,7 @@ import { StreamerSelect } from "@/components/streamers/streamer-select"
 import { NAV_TRANSITION, ViewTransition } from "@/components/ui/view-transition"
 import { useQueue } from "@/hooks/use-queue"
 import { useQueueSync } from "@/hooks/use-queue-sync"
-import { MAX_QUEUE, type Streamer, type YoutubeResult } from "@/types"
+import { MAX_QUEUE, type Streamer, type LinkedTrackResults } from "@/types"
 
 /** Recuerda el último streamer que gestionó este navegador. */
 const LAST_STREAMER_KEY = "ytstrnek.lastStreamer"
@@ -55,6 +55,8 @@ function ModDashboardContent({
     history,
     loading,
     queueFull,
+    busy,
+    setDragging,
     addSong,
     removeItem,
     playNext,
@@ -64,7 +66,7 @@ function ModDashboardContent({
     refresh,
   } = useQueue(streamerId)
 
-  const [preloaded, setPreloaded] = useState<YoutubeResult | null>(null)
+  const [preloaded, setPreloaded] = useState<LinkedTrackResults | null>(null)
   const [advancing, setAdvancing] = useState(false)
   const [clearingHistory, setClearingHistory] = useState(false)
 
@@ -150,14 +152,14 @@ function ModDashboardContent({
             <YoutubeSearch
               key={streamer.id}
               onAdd={addSong}
-              disabled={queueFull}
+              disabled={queueFull || busy}
               preloaded={preloaded}
               clearPreloaded={() => setPreloaded(null)}
             />
             <AddByUrlForm
               key={`url-${streamer.id}`}
               onResolved={setPreloaded}
-              disabled={queueFull}
+              disabled={queueFull || busy}
             />
           </section>
 
@@ -174,11 +176,14 @@ function ModDashboardContent({
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={queue.length === 0 || advancing}
+                  disabled={queue.length === 0 || busy || advancing}
                   onClick={async () => {
                     setAdvancing(true)
-                    await playNext()
-                    setAdvancing(false)
+                    try {
+                      await playNext()
+                    } finally {
+                      setAdvancing(false)
+                    }
                   }}
                 >
                   {advancing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
@@ -191,7 +196,7 @@ function ModDashboardContent({
                     <Loader2 className="h-5 w-5 animate-spin text-primary" />
                   </div>
                 ) : (
-                  <QueueList queue={queue} onRemove={removeItem} onReorder={reorder} />
+                  <QueueList key={streamer.id} queue={queue} onRemove={removeItem} onReorder={reorder} busy={busy} onDraggingChange={setDragging} />
                 )}
                 {queue.length > 0 && (
                   <p className="mt-3 flex items-center gap-1 text-xs text-muted-foreground">
@@ -208,11 +213,14 @@ function ModDashboardContent({
               onReAdd={reAddFromHistory}
               onClear={async () => {
                 setClearingHistory(true)
-                await clearHistory()
-                setClearingHistory(false)
+                try {
+                  await clearHistory()
+                } finally {
+                  setClearingHistory(false)
+                }
               }}
               clearing={clearingHistory}
-              disabled={queueFull}
+              disabled={queueFull || busy}
             />
           </section>
         </main>

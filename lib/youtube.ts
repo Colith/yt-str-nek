@@ -6,7 +6,7 @@ export function extractYoutubeId(url: string): string | null {
       return id.split("/")[0] || null
     }
 
-    if (parsed.hostname.includes("youtube.com")) {
+    if ((parsed.hostname === "youtube.com" || parsed.hostname.endsWith(".youtube.com"))) {
       const v = parsed.searchParams.get("v")
       if (v) return v
 
@@ -70,6 +70,7 @@ interface VideosApiItem {
   id?: string
   snippet?: ApiSnippet
   contentDetails?: { duration?: string }
+  status?: { embeddable?: boolean }
 }
 
 interface VideosApiResponse {
@@ -88,6 +89,7 @@ interface GoogleErrorPayload {
     code?: number
     message?: string
     errors?: { reason?: string }[]
+    details?: { reason?: string }[]
   }
 }
 
@@ -113,7 +115,9 @@ export class YoutubeApiError extends Error {
       this.status === 429 ||
       this.reason === "quotaExceeded" ||
       this.reason === "dailyLimitExceeded" ||
-      this.reason === "rateLimitExceeded"
+      this.reason === "rateLimitExceeded" ||
+      this.reason === "RATE_LIMIT_EXCEEDED" ||
+      this.reason === "QUOTA_EXCEEDED"
     )
   }
 }
@@ -129,7 +133,7 @@ async function youtubeError(res: Response): Promise<YoutubeApiError> {
   return new YoutubeApiError(
     error?.message ?? `YouTube respondió ${res.status}`,
     error?.code ?? res.status,
-    error?.errors?.[0]?.reason ?? null
+    error?.details?.find((detail) => detail.reason)?.reason ?? error?.errors?.[0]?.reason ?? null
   )
 }
 
@@ -150,8 +154,12 @@ async function searchWithKey(apiKey: string, query: string): Promise<YoutubeResu
   searchUrl.searchParams.set("part", "snippet")
   searchUrl.searchParams.set("type", "video")
   searchUrl.searchParams.set("maxResults", "10")
+  searchUrl.searchParams.set("videoEmbeddable", "true")
 
-  const res = await fetch(searchUrl.toString())
+  const res = await fetch(searchUrl.toString(), {
+    signal: AbortSignal.timeout(8000),
+    next: { revalidate: 300 },
+  })
   if (!res.ok) throw await youtubeError(res)
 
   const data = (await res.json()) as SearchApiResponse
@@ -165,8 +173,11 @@ async function searchWithKey(apiKey: string, query: string): Promise<YoutubeResu
     detailsUrl.searchParams.set("part", "contentDetails")
     detailsUrl.searchParams.set("id", ids.join(","))
 
-    const dres = await fetch(detailsUrl.toString())
-    if (dres.ok) {
+    const dres = await fetch(detailsUrl.toString(), {
+      signal: AbortSignal.timeout(5000),
+      next: { revalidate: 300 },
+    }).catch(() => null)
+    if (dres?.ok) {
       const ddata = (await dres.json()) as VideosApiResponse
       for (const v of ddata.items || []) {
         if (v.id && v.contentDetails?.duration) {
@@ -206,6 +217,18 @@ export async function searchYoutube(query: string): Promise<YoutubeResult[]> {
   throw lastError
 }
 
+export class YoutubeVideoError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+  }
+}
+
+export function youtubeVideoError(error: unknown) {
+  return error instanceof YoutubeVideoError
+    ? { message: error.message, status: error.status }
+    : { message: "No se pudo consultar YouTube. Intenta de nuevo.", status: 502 }
+}
+
 export async function getVideoDetails(youtubeId: string): Promise<YoutubeResult | null> {
   const keys = youtubeApiKeys()
   if (keys.length === 0) throw new Error("YOUTUBE_API_KEY no configurada")
@@ -213,14 +236,23 @@ export async function getVideoDetails(youtubeId: string): Promise<YoutubeResult 
   for (const [index, apiKey] of keys.entries()) {
     const url = new URL("https://www.googleapis.com/youtube/v3/videos")
     url.searchParams.set("key", apiKey)
-    url.searchParams.set("part", "snippet,contentDetails")
+    url.searchParams.set("part", "snippet,contentDetails,status")
     url.searchParams.set("id", youtubeId)
 
-    const res = await fetch(url.toString())
+    const res = await fetch(url.toString(), {
+      signal: AbortSignal.timeout(8000),
+      next: { revalidate: 300 },
+    })
     if (res.ok) {
       const data = (await res.json()) as VideosApiResponse
       const item = data.items?.[0]
       if (!item?.id) return null
+      if (item.status?.embeddable === false) {
+        throw new YoutubeVideoError(
+          "YouTube no permite reproducir este video dentro de la página. Prueba con otra versión.",
+          422,
+        )
+      }
 
       const duration = item.contentDetails?.duration
       return toResult(item.id, item.snippet || {}, duration ? parseDuration(duration) : null)
@@ -229,8 +261,31 @@ export async function getVideoDetails(youtubeId: string): Promise<YoutubeResult 
     // Un fallo normal (vídeo inexistente, error puntual...) no se reintenta;
     // solo se prueba la clave de reserva si lo que falló fue la cuota.
     const error = await youtubeError(res)
-    if (!error.isQuota || index === keys.length - 1) return null
+    if (!error.isQuota || index === keys.length - 1) throw error
   }
 
   return null
+}
+export function youtubeSearchError(error: unknown) {
+  if (error instanceof YoutubeApiError && error.isQuota) {
+    return {
+      message: "Se agotó la cuota diaria de búsquedas de YouTube. Prueba más tarde o pega un enlace de YouTube.",
+      status: 429,
+    }
+  }
+  if (error instanceof YoutubeApiError && (
+    error.reason === "keyInvalid" ||
+    error.reason === "API_KEY_INVALID" ||
+    error.reason === "API_KEY_HTTP_REFERRER_BLOCKED" ||
+    error.reason === "API_KEY_IP_ADDRESS_BLOCKED" ||
+    error.reason === "API_KEY_SERVICE_BLOCKED"
+  )) {
+    return { message: "La clave de YouTube no es válida o está restringida.", status: 503 }
+  }
+  if (error instanceof YoutubeApiError && (
+    error.reason === "accessNotConfigured" || error.reason === "SERVICE_DISABLED"
+  )) {
+    return { message: "Habilita YouTube Data API v3 en el proyecto de Google Cloud.", status: 503 }
+  }
+  return { message: "No se pudo completar la búsqueda en YouTube. Intenta de nuevo.", status: 502 }
 }

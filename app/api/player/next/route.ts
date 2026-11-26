@@ -1,13 +1,10 @@
 import { NextResponse } from "next/server"
 import { requireRoles } from "@/lib/authorize"
 import { PLAYER_ROLES } from "@/lib/session"
+import { getPlayerQueue } from "@/lib/player-queue"
 import { markAsPlayed } from "@/lib/songs"
 import { resolveStreamerId } from "@/lib/streamers"
 
-/**
- * Marca la canción actual como reproducida y deja que el siguiente sondeo
- * del reproductor cargue la nueva.
- */
 export async function POST(req: Request) {
   const guard = await requireRoles(PLAYER_ROLES)
   if (guard instanceof NextResponse) return guard
@@ -27,12 +24,13 @@ export async function POST(req: Request) {
   // de añadir por delante, ni se avanza dos veces si hay dos reproductores
   // abiertos para el mismo streamer.
   const played = await markAsPlayed(finishedId, target.streamerId)
+  const state = await getPlayerQueue(target.streamerId)
   if (!played) {
     return NextResponse.json(
-      { error: "Esa canción ya no está en la cola" },
+      { error: "Esa canción ya no está en la cola", ...state },
       { status: 409 }
     )
   }
 
-  return NextResponse.json({ ok: true })
+  return NextResponse.json({ ok: true, ...state })
 }

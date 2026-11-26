@@ -221,6 +221,16 @@ describe("POST /api/queue", () => {
     expect(await prisma.queueItem.count()).toBe(0)
   })
 
+  it("no añade un video guardado si YouTube dejó de permitir su reproducción insertada", async () => {
+    const streamer = await signInAsNew("streamer")
+    mockYoutubeApi([{ id: "abc", embeddable: true }])
+    expect((await add({ youtubeId: "abc" })).status).toBe(201)
+
+    mockYoutubeApi([{ id: "abc", embeddable: false }])
+    expect((await add({ youtubeId: "abc" })).status).toBe(422)
+    expect(await queueTitles(streamer.id)).toHaveLength(1)
+  })
+
   it("responde 503 si el servidor no tiene API key de YouTube", async () => {
     await signInAsNew("mod")
     const streamer = await createUser("streamer")
@@ -327,6 +337,26 @@ describe("POST /api/queue/reorder", () => {
 
     expect(res.status).toBe(409)
     expect(await queueTitles(streamer.id)).toEqual(["Uno", "Dos"])
+  })
+
+  it("rechaza IDs repetidos, posiciones repetidas y un orden base que ya cambió", async () => {
+    const streamer = await createUser("streamer")
+    const one = await enqueue(streamer.id, { title: "Uno" })
+    const two = await enqueue(streamer.id, { title: "Dos" })
+    const items = [{ id: one.id, position: 1 }, { id: two.id, position: 2 }]
+    const requests = [
+      { items: [items[0], { id: one.id, position: 2 }] },
+      { items: [items[0], { id: two.id, position: 1 }] },
+      { items, previousIds: [two.id, one.id] },
+    ]
+
+    for (const body of requests) {
+      const response = await sort({ streamerId: streamer.id, ...body })
+      expect(response.status).toBe(409)
+      const { queue } = await readJson(response)
+      expect(queue.map((entry: { id: string }) => entry.id)).toEqual([one.id, two.id])
+    }
+    expect(await queuePositions(streamer.id)).toEqual([1, 2])
   })
 
   it("no permite mover canciones de la cola de otro streamer", async () => {

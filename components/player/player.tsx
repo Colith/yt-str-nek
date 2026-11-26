@@ -18,7 +18,8 @@ import { Card, CardContent } from "@/components/ui/card"
 import { StreamerSelect } from "@/components/streamers/streamer-select"
 import { NAV_TRANSITION, ViewTransition } from "@/components/ui/view-transition"
 import { formatDuration } from "@/lib/format"
-import type { PlayerSong } from "@/app/api/player/current/route"
+import type { PlayerSong } from "@/lib/player-queue"
+import { listenForQueueChanges, notifyQueueChange, type QueueChange } from "@/lib/queue-events"
 import type { Streamer } from "@/types"
 import type { YTNamespace, YTPlayer } from "@/types/youtube-iframe"
 
@@ -44,21 +45,24 @@ function loadYouTubeApi(): Promise<YTNamespace> {
       return
     }
 
-    window.onYouTubeIframeAPIReady = () => {
-      if (window.YT?.Player) resolve(window.YT)
-    }
-
-    if (document.querySelector(`script[src="${API_SRC}"]`)) return
-
     const script = document.createElement("script")
     script.src = API_SRC
     script.async = true
-    script.onerror = () => {
-      // Se olvida el intento para que el siguiente pueda volver a probar
+    const timeout = window.setTimeout(onFailure, 10000)
+
+    function onFailure() {
+      window.clearTimeout(timeout)
       apiPromise = null
       script.remove()
       reject(new Error("No se pudo cargar la API de YouTube"))
     }
+
+    window.onYouTubeIframeAPIReady = () => {
+      if (!window.YT?.Player) return
+      window.clearTimeout(timeout)
+      resolve(window.YT)
+    }
+    script.onerror = onFailure
     document.head.appendChild(script)
   })
 
@@ -90,8 +94,8 @@ const START_TIMEOUT_MS = 4000
 /** Si está descargando se espera más: una red lenta no es un bloqueo. */
 const BUFFERING_TIMEOUT_MS = 20000
 /** Cada cuánto se consulta la cola mientras suena algo, y mientras está vacía. */
-const POLL_PLAYING_MS = 5000
-const POLL_EMPTY_MS = 2500
+const POLL_PLAYING_MS = 2500
+const POLL_EMPTY_MS = 1000
 
 interface PlayerProps {
   /** Dueño de la cola que suena. */
@@ -107,7 +111,7 @@ interface PlayerProps {
 export function Player(props: PlayerProps) {
   return (
     <ViewTransition {...NAV_TRANSITION}>
-      <PlayerContent {...props} />
+      <PlayerContent key={props.streamer.id} {...props} />
     </ViewTransition>
   )
 }
@@ -147,6 +151,9 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
   // Identidad por item de cola: dos entradas con el mismo vídeo son distintas
   const loadedIdRef = useRef<string | null>(null)
   const loadedAtRef = useRef(0)
+  const playedIdRef = useRef<string | null>(null)
+  const pendingFinishRef = useRef<string | null>(null)
+  const finishedIdRef = useRef<string | null>(null)
   const volumeRef = useRef(DEFAULT_VOLUME)
   const advancingRef = useRef(false)
   // Pausa pedida por el usuario: no se confunde con un autoplay bloqueado
@@ -159,12 +166,28 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
   const apiErrorShownRef = useRef(false)
   const saveTimerRef = useRef<number | null>(null)
 
-  const loadCurrent = useCallback(async () => {
-    try {
-      const res = await fetch(
-        `/api/player/current?streamerId=${encodeURIComponent(streamerId)}`
-      )
+  const currentRequestRef = useRef<AbortController | null>(null)
+  const refreshAfterAdvanceRef = useRef(false)
+  const addedRef = useRef<QueueChange["added"]>(undefined)
 
+  const loadCurrent = useCallback(async (force = false, duringAdvance = false) => {
+    if (advancingRef.current && !duringAdvance) {
+      refreshAfterAdvanceRef.current ||= force
+      return
+    }
+    if (currentRequestRef.current && !force) return
+    currentRequestRef.current?.abort()
+    const request = new AbortController()
+    currentRequestRef.current = request
+    const isLatest = () => currentRequestRef.current === request
+    const timeout = window.setTimeout(() => request.abort(), 8000)
+
+    try {
+      const query = new URLSearchParams({ streamerId })
+      if (loadedVolumeRef.current) query.set("includeVolume", "0")
+      const res = await fetch(`/api/player/current?${query}`, { signal: request.signal })
+
+      if (!isLatest()) return
       if (res.status === 401) {
         router.replace("/login?callbackUrl=/player")
         return
@@ -174,6 +197,7 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
       // res.json() a ciegas, eso lanza dentro del catch y el usuario solo ve
       // "no se pudo consultar la cola", que no dice nada de qué ha fallado.
       const raw = await res.text()
+      if (!isLatest()) return
       let data: {
         current?: PlayerSong | null
         upNext?: number
@@ -186,7 +210,7 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
         if (!loadErrorShownRef.current) {
           loadErrorShownRef.current = true
           toast.error(
-            `El servidor falló con un error ${res.status}. Revisa los registros de Vercel.`
+            `El servidor falló con un error ${res.status}. Revisa los registros del servidor.`
           )
         }
         setLoading(false)
@@ -202,52 +226,80 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
         return
       }
 
+      if (!("current" in data)) throw new Error("Respuesta inválida")
       loadErrorShownRef.current = false
-      setCurrent(data.current ?? null)
+      const next = data.current ?? null
+      setCurrent((previous) => previous?.queueItemId === next?.queueItemId &&
+        previous?.upNext === next?.upNext ? previous : next)
 
       // El volumen guardado solo se aplica la primera vez: si no, cada
       // sondeo volvería a imponer el valor viejo mientras el usuario está
       // moviendo el deslizador.
-      if (!loadedVolumeRef.current && typeof data.savedVolume === "number") {
+      if (!loadedVolumeRef.current && "savedVolume" in data) {
         loadedVolumeRef.current = true
-        setVolume(data.savedVolume)
-        volumeRef.current = data.savedVolume
+        if (typeof data.savedVolume === "number") {
+          setVolume(data.savedVolume)
+          volumeRef.current = data.savedVolume
+        }
       }
     } catch {
+      if (!isLatest()) return
       if (!loadErrorShownRef.current) {
         loadErrorShownRef.current = true
         toast.error("No se pudo conectar con el servidor")
       }
     } finally {
-      setLoading(false)
+      window.clearTimeout(timeout)
+      if (isLatest()) {
+        currentRequestRef.current = null
+        setLoading(false)
+      }
     }
   }, [router, streamerId])
 
   /** Da por terminada una canción y carga la que quede primera en la cola. */
   const advance = useCallback(
     async (finishedId: string | null = loadedIdRef.current) => {
-      if (!finishedId || advancingRef.current) return
+      if (!finishedId || advancingRef.current || finishedIdRef.current === finishedId) return
       advancingRef.current = true
+      currentRequestRef.current?.abort()
+      currentRequestRef.current = null
 
       try {
         const res = await fetch("/api/player/next", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ queueItemId: finishedId, streamerId }),
+          signal: AbortSignal.timeout(8000),
         })
 
-        // Un 409 significa que la canción ya no está en la cola: la avanzó
-        // otro reproductor abierto o la quitó un mod. En los dos casos toca
-        // cargar lo que haya ahora. Con cualquier otro error no se toca nada:
-        // el sondeo lo vuelve a intentar mientras el vídeo siga terminado.
-        if (res.ok || res.status === 409) await loadCurrent()
+        if (res.ok) notifyQueueChange({ streamerId })
+        if (res.ok || res.status === 409) {
+          finishedIdRef.current = finishedId
+          pendingFinishRef.current = null
+          const data = await res.json().catch(() => ({}))
+          if ("current" in data) {
+            setCurrent(data.current)
+          } else {
+            await loadCurrent(true, true)
+          }
+        } else if (res.status === 401) {
+          router.replace("/login?callbackUrl=/player")
+        } else {
+          const data = await res.json().catch(() => ({}))
+          toast.error(data.error || "No se pudo avanzar la cola")
+        }
       } catch {
         toast.error("No se pudo avanzar la cola")
       } finally {
         advancingRef.current = false
+        if (refreshAfterAdvanceRef.current) {
+          refreshAfterAdvanceRef.current = false
+          void loadCurrent(true)
+        }
       }
     },
-    [loadCurrent, streamerId]
+    [loadCurrent, router, streamerId]
   )
 
   const clearWatchdog = useCallback(() => {
@@ -324,6 +376,9 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
   const loadIntoPlayer = useCallback(
     (player: YTPlayer, song: PlayerSong, alreadyCued: boolean) => {
       loadedIdRef.current = song.queueItemId
+      playedIdRef.current = null
+      pendingFinishRef.current = null
+      finishedIdRef.current = null
       loadedAtRef.current = Date.now()
       userPausedRef.current = false
 
@@ -390,6 +445,7 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
         controls: 0,
         rel: 0,
         start: 0,
+        origin: window.location.origin,
       },
       events: {
         onReady: () => {
@@ -411,11 +467,21 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
         },
         onStateChange: (event: { data: number }) => {
           if (event.data === YT.PlayerState.PLAYING) {
+            playedIdRef.current = loadedIdRef.current
             handlersRef.current.clearWatchdog()
             activatedRef.current = true
             setIsPlaying(true)
             setNeedsGesture(false)
             setActivated(true)
+            const added = addedRef.current
+            if (added && added.id === loadedIdRef.current) {
+              const end = performance.now()
+              const start = end - (Date.now() - added.at)
+              if (start >= 0 && start <= end) {
+                performance.measure("cola: alta a PLAYING", { start, end })
+              }
+              addedRef.current = undefined
+            }
           }
 
           if (event.data === YT.PlayerState.PAUSED) {
@@ -437,28 +503,44 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
           if (event.data === YT.PlayerState.ENDED) {
             // YouTube a veces repite el aviso de fin: si llega pegado a la
             // carga de la canción nueva, es el de la anterior y se ignora.
-            if (Date.now() - loadedAtRef.current < 1500) return
+            if (loadedIdRef.current !== playedIdRef.current || Date.now() - loadedAtRef.current < 1500) return
+            pendingFinishRef.current = loadedIdRef.current
             setIsPlaying(false)
             void handlersRef.current.advance()
           }
         },
-        onError: () => {
-          // Vídeo borrado, privado o que no permite verse fuera de YouTube.
-          // Se salta: si no, la cola se quedaría parada hasta que alguien
-          // viniera a pulsar el botón.
+        onError: ({ data: code }) => {
           handlersRef.current.clearWatchdog()
           setIsPlaying(false)
+          setNeedsGesture(false)
+
+          if (code === 153) {
+            // Es un problema de identificación del sitio, no del video.
+            toast.error("YouTube no pudo identificar esta página (153). Recarga el reproductor.")
+            return
+          }
+
           const failed = wantedRef.current
-          if (failed && failed.queueItemId === loadedIdRef.current) {
+          if (!failed || failed.queueItemId !== loadedIdRef.current) return
+
+          if (code === 101 || code === 150) {
+            toast.error(`YouTube restringe “${failed.title}” fuera de su sitio. Añade otra versión. Se pasa a la siguiente.`)
+          } else {
             toast.error(`"${failed.title}" no se puede reproducir. Se pasa a la siguiente.`)
           }
-          void handlersRef.current.advance()
+          pendingFinishRef.current = failed.queueItemId
+          void handlersRef.current.advance(failed.queueItemId)
         },
       },
     })
   }, [])
 
   // Limpia el vigilante y el reproductor al salir de la página
+  const cancelCurrentRequest = useCallback(() => {
+    currentRequestRef.current?.abort()
+    currentRequestRef.current = null
+  }, [])
+
   useEffect(() => {
     return () => {
       if (watchdogRef.current !== null) window.clearInterval(watchdogRef.current)
@@ -466,13 +548,14 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
       // El temporizador de guardar el volumen no se cancela a propósito: si el
       // usuario cambia el volumen y cierra la página enseguida, así el
       // último ajuste llega a guardarse igual.
+      cancelCurrentRequest()
       playerRef.current?.destroy()
       playerRef.current = null
       creatingRef.current = false
       readyRef.current = false
       loadedIdRef.current = null
     }
-  }, [])
+  }, [cancelCurrentRequest])
 
   // Primera carga
   useEffect(() => {
@@ -516,6 +599,18 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
     }
   }, [current, clearWatchdog, createPlayer, loadIntoPlayer])
 
+  useEffect(() => {
+    // El script queda preparado aunque todavía no haya una canción.
+    void loadYouTubeApi().catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    return listenForQueueChanges(streamerId, (change) => {
+      if (change.added) addedRef.current = change.added
+      void loadCurrent(true)
+    })
+  }, [loadCurrent, streamerId])
+
   // Mantiene la cola al día. Sondea siempre, también con la pestaña oculta: si
   // no, una pestaña minimizada dejaría de reproducir y la cola no avanzaría.
   // Con la cola vacía se pregunta más a menudo, para que la música empiece
@@ -528,15 +623,14 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
         // ejemplo), se reintenta aquí en vez de dejar la cola parada.
         const player = playerRef.current
         const YT = ytRef.current
-        if (
-          player &&
-          YT &&
-          readyRef.current &&
-          loadedIdRef.current !== null &&
-          Date.now() - loadedAtRef.current >= 1500 &&
-          player.getPlayerState() === YT.PlayerState.ENDED
-        ) {
-          void advance()
+        const loadedId = loadedIdRef.current
+        if (loadedId && finishedIdRef.current !== loadedId && (
+          pendingFinishRef.current === loadedId ||
+          (playedIdRef.current === loadedId && player && YT && readyRef.current &&
+           Date.now() - loadedAtRef.current >= 1500 &&
+           player.getPlayerState() === YT.PlayerState.ENDED)
+        )) {
+          void advance(loadedId)
           return
         }
         void loadCurrent()
@@ -547,7 +641,7 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
     // Al volver al frente, se consulta de inmediato en lugar de esperar al
     // siguiente intervalo.
     const onVisible = () => {
-      if (document.visibilityState === "visible") void loadCurrent()
+      if (document.visibilityState === "visible") void loadCurrent(true)
     }
     document.addEventListener("visibilitychange", onVisible)
 
@@ -592,11 +686,13 @@ function PlayerContent({ streamer, streamers }: PlayerProps) {
       if (loadedIdRef.current === null) return
       const total = player.getDuration()
       if (!Number.isFinite(total) || total <= 0) return
-      setPosition({
-        current: player.getCurrentTime(),
-        total,
-        buffered: player.getVideoLoadedFraction(),
-      })
+      const current = player.getCurrentTime()
+      const buffered = player.getVideoLoadedFraction()
+      setPosition((previous) =>
+        previous.current === current && previous.total === total && previous.buffered === buffered
+          ? previous
+          : { current, total, buffered }
+      )
     }, 500)
 
     return () => clearInterval(id)

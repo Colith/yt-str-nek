@@ -93,6 +93,16 @@ describe("POST /api/youtube/resolve", () => {
     expect(res.status).toBe(200)
     expect((await readJson(res)).video).toMatchObject({ youtubeId: "abc", title: "Por enlace" })
     expect(await prisma.queueItem.count()).toBe(0)
+    expect(await prisma.song.count()).toBe(1)
+  })
+
+  it("rechaza un enlace cuando YouTube no permite insertarlo", async () => {
+    await signInAsNew("mod")
+    const id = "cMdGfJm4fqI"
+    mockYoutubeApi([{ id, embeddable: false }])
+    const response = await byUrl({ url: `https://youtu.be/${id}?si=compartido` })
+    expect(response.status).toBe(422)
+    expect((await readJson(response)).error).toContain("otra versión")
     expect(await prisma.song.count()).toBe(0)
   })
 

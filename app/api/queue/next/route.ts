@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { requireRoles, PANEL_ACCESS_ROLES } from "@/lib/authorize"
 import { prisma } from "@/lib/prisma"
-import { markAsPlayed } from "@/lib/songs"
+import { markAsPlayed, queueOrder } from "@/lib/songs"
 import { resolveStreamerId } from "@/lib/streamers"
 
 /** Marca la primera canción de un streamer como reproducida y la mueve al historial. */
@@ -16,7 +16,7 @@ export async function POST(req: Request) {
 
   const first = await prisma.queueItem.findFirst({
     where: { streamerId },
-    orderBy: { position: "asc" },
+    orderBy: queueOrder,
     include: { song: true },
   })
 
@@ -24,7 +24,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "La cola está vacía" }, { status: 400 })
   }
 
-  const played = await markAsPlayed(first.id, streamerId)
+  if (typeof body.queueItemId === "string" && body.queueItemId !== first.id) {
+    return NextResponse.json({ error: "La primera canción cambió" }, { status: 409 })
+  }
+  const played = await markAsPlayed(first.id, streamerId, true)
   if (!played) {
     return NextResponse.json(
       { error: "Esa canción ya no está en la cola" },

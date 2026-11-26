@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { formatDuration } from "@/lib/format"
-import type { YoutubeResult } from "@/types"
+import type { LinkedTrackResults, YoutubeResult } from "@/types"
 
 function ResultRow({
   result,
@@ -60,8 +60,11 @@ function ResultRow({
           disabled={disabled || adding}
           onClick={async () => {
             setAdding(true)
-            await onAdd(result, requester)
-            setAdding(false)
+            try {
+              await onAdd(result, requester)
+            } finally {
+              setAdding(false)
+            }
           }}
         >
           {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : "Añadir"}
@@ -79,7 +82,7 @@ export function YoutubeSearch({
 }: {
   onAdd: (r: YoutubeResult, requester: string) => Promise<void>
   disabled: boolean
-  preloaded: YoutubeResult | null
+  preloaded: LinkedTrackResults | null
   clearPreloaded: () => void
 }) {
   const [query, setQuery] = useState("")
@@ -94,6 +97,7 @@ export function YoutubeSearch({
   async function search(raw: string) {
     const q = raw.trim()
     if (q.length < 2) return
+    clearPreloaded()
 
     const key = q.toLowerCase()
     const cached = cacheRef.current.get(key)
@@ -107,8 +111,8 @@ export function YoutubeSearch({
     try {
       const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`)
       const data = await res.json()
-      if (data.error) {
-        toast.error(data.error)
+      if (!res.ok || data.error) {
+        toast.error(data.error || "Error al buscar en YouTube")
         setResults([])
       } else {
         const list: YoutubeResult[] = data.results || []
@@ -161,9 +165,22 @@ export function YoutubeSearch({
 
         {preloaded && (
           <div className="rounded-lg border border-primary/50 bg-accent/50 p-3">
-            <p className="mb-2 text-xs font-medium text-muted-foreground">Video cargado desde el enlace</p>
-            <ul>
-              <ResultRow result={preloaded} onAdd={onAdd} disabled={disabled} />
+            {preloaded.source === "spotify" ? (
+              <div className="mb-2">
+                <p className="break-words text-sm font-medium">{preloaded.title}</p>
+                <p className="text-xs text-muted-foreground">
+                  {preloaded.results.length
+                    ? "Elige la versión de YouTube que quieres añadir."
+                    : "No encontramos versiones en YouTube. Prueba buscar por título y artista."}
+                </p>
+              </div>
+            ) : (
+              <p className="mb-2 text-xs font-medium text-muted-foreground">Video cargado desde el enlace</p>
+            )}
+            <ul className="max-h-[28rem] space-y-2 overflow-y-auto">
+              {(preloaded.source === "spotify" ? preloaded.results : [preloaded.video]).map((result) => (
+                <ResultRow key={result.youtubeId} result={result} onAdd={onAdd} disabled={disabled} />
+              ))}
             </ul>
             <Button
               variant="ghost"

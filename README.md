@@ -5,7 +5,7 @@ Panel de moderadores para gestionar la cola de peticiones de música de un strea
 ## Funcionalidades
 
 - Búsqueda de vídeos en YouTube con miniaturas, canal y duración
-- Alta de canciones pegando directamente el enlace (`watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`)
+- Alta de canciones por enlace de YouTube (`watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`) o por enlace de una pista de Spotify. El panel muestra versiones de YouTube para elegir.
 - Nombre del solicitante opcional en cada canción
 - **Una cola por streamer**: cada usuario con rol `streamer` tiene su propia cola y su propio historial
 - Cada cola admite un máximo de **20** canciones
@@ -323,8 +323,8 @@ Abre `http://localhost:3000` e inicia sesión con el usuario creado en el seed.
 1. Ve a [Google Cloud Console](https://console.cloud.google.com/) y crea un proyecto.
 2. En **APIs y servicios → Biblioteca**, busca *YouTube Data API v3* y actívala.
 3. En **APIs y servicios → Credenciales → Crear credenciales → Clave de API**.
-4. Opcionalmente restringe la clave por sitio (referencias HTTP) a `*.vercel.app` y `localhost`.
-5. Copia la clave a `.env` como `YOUTUBE_API_KEY`.
+4. En **Restricciones de API**, limita la clave a YouTube Data API v3. Las consultas salen del servidor, por lo que una restricción por URL de referencia del navegador impide que funcionen.
+5. En local, guarda la clave como `YOUTUBE_API_KEY` en `.env`. Para la web, guárdala como variable de entorno privada en Vercel y vuelve a desplegar.
 
 Sin esta clave, añadir canciones por enlace y la búsqueda devolverán un error indicando que falta configurarla.
 
@@ -333,7 +333,7 @@ corta** (Google aplica un límite de consultas de búsqueda al día por proyecto
 Para no agotarla:
 
 - El panel busca **al enviar** (Enter o el botón), no en cada tecla.
-- Cada consulta repetida se resuelve desde la caché del navegador.
+- El panel reutiliza búsquedas en el navegador y el servidor cachea las respuestas de YouTube durante cinco minutos.
 - Si se agota, el panel lo dice claramente y sugiere añadir la canción pegando el
   enlace (que usa otro endpoint, con más margen).
 
@@ -348,6 +348,12 @@ con la de reserva.
 3. Crea una base de datos **Storage → Postgres** y conecta el proyecto.
 4. Añade las variables de entorno en **Settings → Environment Variables**.
 5. Vercel ejecuta `npm install` (que dispara `prisma generate`) y `npm run build`.
+
+### Probar enlaces de Spotify en la web
+
+Configura `YOUTUBE_API_KEY` en los entornos **Preview** y **Production** de Vercel y vuelve a desplegar el entorno donde quieras probar. La misma clave sirve para la búsqueda normal y para encontrar versiones de las canciones de Spotify. La lectura del enlace usa el oEmbed público de Spotify.
+
+En el panel abre **Añadir por enlace**, pega un enlace `https://open.spotify.com/track/…` y pulsa **Cargar enlace**. Elige el video de YouTube y comprueba que aparezca en la cola y en el reproductor.
 
 ### Las migraciones se aplican solas al desplegar
 

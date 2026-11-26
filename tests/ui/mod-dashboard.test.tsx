@@ -89,6 +89,17 @@ function dashboardServer() {
         },
       }
     }
+    if (call.path === "/api/spotify/resolve") {
+      return {
+        body: {
+          title: "Pista de Spotify",
+          results: [
+            { ...queueItem("cover", "Versión en vivo", 1).song },
+            { ...queueItem("official", "Audio oficial", 1).song },
+          ],
+        },
+      }
+    }
     if (call.path === "/api/youtube/resolve") {
       return {
         body: {
@@ -201,10 +212,10 @@ describe("panel de moderadores", () => {
     await screen.findByText("Primera de directo")
 
     await user.type(
-      screen.getByPlaceholderText("https://www.youtube.com/watch?v=..."),
+      screen.getByRole("textbox", { name: "Enlace de YouTube o Spotify" }),
       "https://youtu.be/yt2"
     )
-    await user.click(screen.getByRole("button", { name: "Cargar video" }))
+    await user.click(screen.getByRole("button", { name: "Cargar enlace" }))
 
     const loaded = (await screen.findByText("Vídeo del enlace")).closest("li") as HTMLElement
     expect(api.to("POST", "/api/youtube/resolve")[0].body).toEqual({ url: "https://youtu.be/yt2" })
@@ -214,16 +225,40 @@ describe("panel de moderadores", () => {
     expect(api.to("POST", "/api/queue")[0].body).toMatchObject({ streamerId: "s1", youtubeId: "yt2" })
   })
 
+  it("al pegar Spotify permite escoger qué versión de YouTube va a la cola", async () => {
+    const { api } = dashboardServer()
+    const user = userEvent.setup()
+    renderDashboard()
+    await screen.findByText("Primera de directo")
+
+    const url = "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=compartido"
+    await user.type(screen.getByRole("textbox", { name: "Enlace de YouTube o Spotify" }), url)
+    await user.click(screen.getByRole("button", { name: "Cargar enlace" }))
+
+    expect(await screen.findByText("Pista de Spotify")).toBeInTheDocument()
+    expect(screen.getByText("Versión en vivo")).toBeInTheDocument()
+    expect(api.to("POST", "/api/spotify/resolve")[0].body).toEqual({ url })
+    expect(api.to("POST", "/api/queue")).toHaveLength(0)
+
+    const official = screen.getByText("Audio oficial").closest("li")!
+    await user.click(within(official).getByRole("button", { name: "Añadir" }))
+    await waitFor(() => expect(api.to("POST", "/api/queue")).toHaveLength(1))
+    expect(api.to("POST", "/api/queue")[0].body).toMatchObject({
+      streamerId: "s1",
+      youtubeId: "v-official",
+    })
+  })
+
   it("lo cargado desde un enlace no se arrastra a la cola de otro streamer", async () => {
     dashboardServer()
     const user = userEvent.setup()
     renderDashboard()
     await screen.findByText("Primera de directo")
     await user.type(
-      screen.getByPlaceholderText("https://www.youtube.com/watch?v=..."),
+      screen.getByRole("textbox", { name: "Enlace de YouTube o Spotify" }),
       "https://youtu.be/yt2"
     )
-    await user.click(screen.getByRole("button", { name: "Cargar video" }))
+    await user.click(screen.getByRole("button", { name: "Cargar enlace" }))
     await screen.findByText("Vídeo del enlace")
 
     await user.selectOptions(screen.getByRole("combobox"), "s2")
@@ -241,7 +276,7 @@ describe("panel de moderadores", () => {
     await user.click(screen.getByRole("button", { name: "Reproducir siguiente" }))
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Marcada como reproducida"))
-    expect(api.to("POST", "/api/queue/next")[0].body).toEqual({ streamerId: "s1" })
+    expect(api.to("POST", "/api/queue/next")[0].body).toEqual({ streamerId: "s1", queueItemId: "a1" })
     await waitFor(() => expect(screen.getByText("1/20")).toBeInTheDocument())
   })
 

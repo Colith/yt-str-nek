@@ -61,8 +61,9 @@ describe("cookie de sesión", () => {
   it("getSession lee la sesión de la cookie y destroySession la elimina", async () => {
     expect(await getSession()).toBeNull()
 
-    await createSession(USER)
-    expect(await getSession()).toEqual(USER)
+    const { id, username, role } = await createUser("admin", "ana")
+    await createSession({ id, username, role })
+    expect(await getSession()).toEqual({ id, username, role })
 
     await destroySession()
     expect(await getSession()).toBeNull()
@@ -90,7 +91,8 @@ describe("requireRoles", () => {
   })
 
   it("responde 403 si el rol no está permitido", async () => {
-    await signInAs({ id: "u1", username: "ana", role: "mod" })
+    const user = await createUser("mod", "ana")
+    await signInAs(user)
 
     const result = await requireRoles(ADMIN_ROLES)
 
@@ -98,7 +100,8 @@ describe("requireRoles", () => {
   })
 
   it("devuelve la sesión si el rol está permitido", async () => {
-    const session = { id: "u1", username: "ana", role: "mod" }
+    const { id, username, role } = await createUser("mod", "ana")
+    const session = { id, username, role }
     await signInAs(session)
 
     expect(await requireRoles(PANEL_ROLES)).toEqual({ session })

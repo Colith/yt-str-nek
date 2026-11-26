@@ -8,6 +8,7 @@ export const addToQueueSchema = z.object({
 
 export const reorderQueueSchema = z.object({
   streamerId: z.string().optional(),
+  previousIds: z.array(z.string()).optional(),
   items: z
     .array(
       z.object({

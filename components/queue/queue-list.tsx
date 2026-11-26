@@ -27,21 +27,24 @@ function SortableQueueRow({
   item,
   index,
   onRemove,
+  busy,
 }: {
   item: QueueItem
   index: number
+  busy: boolean
   onRemove: (id: string) => void
 }) {
   const [removing, setRemoving] = useState(false)
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
+    disabled: busy,
   })
 
   return (
     <li
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`flex items-center gap-3 rounded-lg border border-border/60 bg-card/70 p-3 backdrop-blur-sm ${
+      className={`flex items-center gap-3 rounded-lg border border-border/60 bg-card p-3 ${
         isDragging ? "z-10 opacity-80 shadow-lg" : ""
       }`}
     >
@@ -49,6 +52,7 @@ function SortableQueueRow({
         type="button"
         className="cursor-grab touch-none rounded p-1 text-muted-foreground hover:text-foreground active:cursor-grabbing"
         aria-label={`Reordenar ${item.song.title}`}
+        disabled={busy}
         {...attributes}
         {...listeners}
       >
@@ -92,11 +96,14 @@ function SortableQueueRow({
         size="icon"
         aria-label="Eliminar"
         className="shrink-0 text-muted-foreground hover:text-destructive"
-        disabled={removing}
+        disabled={removing || busy}
         onClick={async () => {
           setRemoving(true)
-          await onRemove(item.id)
-          setRemoving(false)
+          try {
+            await onRemove(item.id)
+          } finally {
+            setRemoving(false)
+          }
         }}
       >
         {removing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
@@ -109,10 +116,14 @@ export function QueueList({
   queue,
   onRemove,
   onReorder,
+  onDraggingChange,
+  busy = false,
 }: {
   queue: QueueItem[]
   onRemove: (id: string) => void
   onReorder: (items: QueueItem[]) => void
+  onDraggingChange?: (dragging: boolean) => void
+  busy?: boolean
 }) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -120,6 +131,11 @@ export function QueueList({
   )
 
   function handleDragEnd(event: DragEndEvent) {
+    moveItem(event)
+    onDraggingChange?.(false)
+  }
+
+  function moveItem(event: DragEndEvent) {
     const { active, over } = event
     if (!over || active.id === over.id) return
     const oldIndex = queue.findIndex((i) => i.id === active.id)
@@ -137,7 +153,13 @@ export function QueueList({
   }
 
   return (
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      onDragStart={() => onDraggingChange?.(true)}
+      onDragCancel={() => onDraggingChange?.(false)}
+      onDragEnd={handleDragEnd}
+    >
       <SortableContext items={queue.map((q) => q.id)} strategy={verticalListSortingStrategy}>
         <ul className="flex flex-col gap-2">
           {queue.map((item, index) => (
@@ -146,6 +168,7 @@ export function QueueList({
               item={item}
               index={index}
               onRemove={onRemove}
+              busy={busy}
             />
           ))}
         </ul>

@@ -1,3 +1,4 @@
+import { cache } from "react"
 import { cookies } from "next/headers"
 import bcrypt from "bcryptjs"
 import { prisma } from "@/lib/prisma"
@@ -37,10 +38,16 @@ export async function destroySession(): Promise<void> {
   cookieStore.delete(SESSION_COOKIE)
 }
 
-export async function getSession(): Promise<SessionUser | null> {
+export const getSession = cache(async (): Promise<SessionUser | null> => {
   const cookieStore = await cookies()
-  return verifySessionToken(cookieStore.get(SESSION_COOKIE)?.value)
-}
+  const token = await verifySessionToken(cookieStore.get(SESSION_COOKIE)?.value)
+  if (!token) return null
+
+  return prisma.user.findUnique({
+    where: { id: token.id },
+    select: { id: true, username: true, role: true },
+  })
+})
 
 /** Verifica credenciales contra la base de datos. Devuelve null si no coinciden. */
 export async function verifyCredentials(

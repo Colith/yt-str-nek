@@ -40,3 +40,6 @@ export interface YoutubeResult {
 }
 
 export const MAX_QUEUE = 20
+export type LinkedTrackResults =
+  | { source: "youtube"; video: YoutubeResult }
+  | { source: "spotify"; title: string; results: YoutubeResult[] }

@@ -13,7 +13,7 @@ interface Petal {
   opacity: number
 }
 
-const PETAL_COUNT = 20
+const PETAL_COUNT = 12
 
 /** Genera los pétalos una sola vez con valores aleatorios estables. */
 function generatePetals(isDark: boolean): Petal[] {
@@ -52,7 +52,7 @@ export function SakuraPetals() {
   }, [])
 
   return (
-    <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+    <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 hidden overflow-hidden md:block motion-reduce:hidden">
       {petals.map((petal) => (
         <span
           key={petal.id}

@@ -169,6 +169,8 @@ describe("GET /api/avatars/[id]", () => {
 
     await prisma.user.delete({ where: { id: user.id } })
 
+    expect((await fetchAvatar(user.id)).status).toBe(401)
+    await signInAsNew("mod")
     expect((await fetchAvatar(user.id)).status).toBe(404)
   })
 })

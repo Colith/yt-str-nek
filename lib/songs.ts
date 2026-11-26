@@ -1,16 +1,20 @@
 import { prisma } from "@/lib/prisma"
-import { getVideoDetails } from "@/lib/youtube"
+import type { Prisma } from "@/lib/generated/prisma/client"
+import { getVideoDetails, YoutubeVideoError, youtubeApiKeys } from "@/lib/youtube"
 
-/**
- * Devuelve la canción almacenada para un vídeo de YouTube.
- * Si no existe todavía, consulta la API y la guarda (upsert por youtubeId).
- */
+/** Comprueba si YouTube permite reproducir el video y guarda los datos nuevos. */
 export async function upsertSong(youtubeId: string) {
   const existing = await prisma.song.findUnique({ where: { youtubeId } })
-  if (existing) return existing
+  if (youtubeApiKeys().length === 0) {
+    if (existing) return existing
+    throw new YoutubeVideoError("YOUTUBE_API_KEY no está configurada en el servidor", 503)
+  }
 
+  // La caché de YouTube caduca para detectar cambios de permisos incluso en
+  // canciones que ya están en la base de datos.
   const details = await getVideoDetails(youtubeId)
   if (!details) return null
+  if (existing) return existing
 
   return prisma.song.upsert({
     where: { youtubeId },
@@ -31,28 +35,61 @@ export async function upsertSong(youtubeId: string) {
 }
 
 /** Devuelve la siguiente posición libre en la cola de un streamer. */
-export async function nextQueuePosition(streamerId: string): Promise<number> {
-  const last = await prisma.queueItem.aggregate({
+export async function nextQueuePosition(streamerId: string, db: Prisma.TransactionClient = prisma): Promise<number> {
+  const last = await db.queueItem.aggregate({
     where: { streamerId },
     _max: { position: true },
   })
   return (last._max.position || 0) + 1
 }
 
-/** Renumera la cola de un streamer de forma contigua desde 1. */
-export async function renumberQueue(streamerId: string): Promise<void> {
-  const items = await prisma.queueItem.findMany({
-    where: { streamerId },
-    orderBy: { position: "asc" },
-    select: { id: true },
+/** Bloquea las escrituras de una cola hasta que termine la transacción. */
+export function mutateQueue<T>(
+  streamerId: string,
+  mutate: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${streamerId} FOR UPDATE`
+    return mutate(tx)
   })
+}
 
-  for (const [index, item] of items.entries()) {
-    await prisma.queueItem.update({
-      where: { id: item.id },
-      data: { position: index + 1 },
+export const queueItemInclude = {
+  song: true,
+  addedBy: { select: { id: true, username: true } },
+} as const
+
+export const queueOrder = [{ position: "asc" }, { id: "asc" }] satisfies Prisma.QueueItemOrderByWithRelationInput[]
+
+export async function appendToQueue(
+  streamerId: string,
+  data: { songId: string; addedById: string; requesterName: string | null },
+) {
+  return mutateQueue(streamerId, async (tx) => {
+    const count = await tx.queueItem.count({ where: { streamerId } })
+    if (count >= MAX_QUEUE) return null
+    return tx.queueItem.create({
+      data: { ...data, streamerId, position: await nextQueuePosition(streamerId, tx) },
+      include: queueItemInclude,
     })
-  }
+  })
+}
+
+/** Renumera la cola de un streamer de forma contigua desde 1. */
+export async function renumberQueue(
+  streamerId: string,
+  db: Prisma.TransactionClient = prisma,
+): Promise<void> {
+  await db.$executeRaw`
+    UPDATE "QueueItem" AS item
+    SET position = ordered.position
+    FROM (
+      SELECT id, row_number() OVER (ORDER BY position, id)::int AS position
+      FROM "QueueItem"
+      WHERE "streamerId" = ${streamerId}
+    ) AS ordered
+    WHERE item.id = ordered.id AND item.position <> ordered.position
+  `
 }
 
 /**
@@ -65,14 +102,16 @@ export async function renumberQueue(streamerId: string): Promise<void> {
  */
 export async function markAsPlayed(
   queueItemId: string,
-  streamerId: string
+  streamerId: string,
+  requireFirst = false,
 ): Promise<boolean> {
-  const played = await prisma.$transaction(async (tx) => {
+  return mutateQueue(streamerId, async (tx) => {
     const item = await tx.queueItem.findFirst({
-      where: { id: queueItemId, streamerId },
+      where: { streamerId, ...(requireFirst ? {} : { id: queueItemId }) },
+      orderBy: queueOrder,
       include: { addedBy: { select: { username: true } } },
     })
-    if (!item) return false
+    if (!item || item.id !== queueItemId) return false
 
     const removed = await tx.queueItem.deleteMany({ where: { id: item.id } })
     if (removed.count === 0) return false
@@ -86,11 +125,9 @@ export async function markAsPlayed(
         streamerId,
       },
     })
+    await renumberQueue(streamerId, tx)
     return true
   })
-
-  if (played) await renumberQueue(streamerId)
-  return played
 }
 
 /** Máximo de canciones en la cola de cada streamer. */

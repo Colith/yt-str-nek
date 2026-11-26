@@ -241,7 +241,7 @@ describe("YoutubeSearch", () => {
   })
 
   it("con la cola llena no deja añadir ni buscar", () => {
-    renderSearch({ disabled: true, preloaded: result("p", "Del enlace") })
+    renderSearch({ disabled: true, preloaded: { source: "youtube", video: result("p", "Del enlace") } })
 
     expect(screen.getByPlaceholderText("Título de la canción o artista...")).toBeDisabled()
     expect(screen.getByRole("button", { name: "Añadir" })).toBeDisabled()
@@ -249,7 +249,7 @@ describe("YoutubeSearch", () => {
 
   it("muestra el vídeo cargado desde un enlace y permite descartarlo", async () => {
     const clearPreloaded = vi.fn()
-    renderSearch({ preloaded: result("p", "Del enlace"), clearPreloaded })
+    renderSearch({ preloaded: { source: "youtube", video: result("p", "Del enlace") }, clearPreloaded })
 
     expect(screen.getByText("Video cargado desde el enlace")).toBeInTheDocument()
     expect(screen.getByText("Del enlace")).toBeInTheDocument()
@@ -266,12 +266,12 @@ describe("AddByUrlForm", () => {
     render(<AddByUrlForm onResolved={onResolved} disabled={false} />)
 
     await userEvent.type(
-      screen.getByPlaceholderText("https://www.youtube.com/watch?v=..."),
+      screen.getByRole("textbox", { name: "Enlace de YouTube o Spotify" }),
       "https://youtu.be/a"
     )
-    await userEvent.click(screen.getByRole("button", { name: "Cargar video" }))
+    await userEvent.click(screen.getByRole("button", { name: "Cargar enlace" }))
 
-    await waitFor(() => expect(onResolved).toHaveBeenCalledWith(result("a", "Del enlace")))
+    await waitFor(() => expect(onResolved).toHaveBeenCalledWith({ source: "youtube", video: result("a", "Del enlace") }))
     expect(api.to("POST", "/api/youtube/resolve")[0].body).toEqual({ url: "https://youtu.be/a" })
     expect(toast.success).toHaveBeenCalledWith("Video cargado")
   })
@@ -282,10 +282,10 @@ describe("AddByUrlForm", () => {
     render(<AddByUrlForm onResolved={onResolved} disabled={false} />)
 
     await userEvent.type(
-      screen.getByPlaceholderText("https://www.youtube.com/watch?v=..."),
+      screen.getByRole("textbox", { name: "Enlace de YouTube o Spotify" }),
       "https://vimeo.com/1"
     )
-    await userEvent.click(screen.getByRole("button", { name: "Cargar video" }))
+    await userEvent.click(screen.getByRole("button", { name: "Cargar enlace" }))
 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith("Ese enlace no es un video de YouTube válido")
@@ -296,7 +296,7 @@ describe("AddByUrlForm", () => {
   it("con la cola llena el botón queda desactivado", () => {
     render(<AddByUrlForm onResolved={vi.fn()} disabled />)
 
-    expect(screen.getByRole("button", { name: "Cargar video" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Cargar enlace" })).toBeDisabled()
   })
 })
 
@@ -384,12 +384,12 @@ describe("SakuraPetals", () => {
     const { container } = render(<SakuraPetals />)
     const petals = () => Array.from(container.querySelectorAll<HTMLElement>(".petal"))
 
-    expect(petals()).toHaveLength(20)
+    expect(petals()).toHaveLength(12)
     expect(petals().every((p) => Number(p.style.opacity) >= 0.4)).toBe(true)
 
     document.documentElement.classList.add("dark")
     await waitFor(() => expect(petals().every((p) => Number(p.style.opacity) <= 0.5)).toBe(true))
-    expect(petals()).toHaveLength(20)
+    expect(petals()).toHaveLength(12)
 
     document.documentElement.classList.remove("dark")
   })

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { requireRoles, PANEL_ACCESS_ROLES } from "@/lib/authorize"
 import { prisma } from "@/lib/prisma"
-import { renumberQueue } from "@/lib/songs"
+import { mutateQueue, renumberQueue } from "@/lib/songs"
 import { canAccessStreamer } from "@/lib/streamers"
 
 export async function DELETE(
@@ -21,10 +21,15 @@ export async function DELETE(
     return NextResponse.json({ error: "La canción no está en la cola" }, { status: 404 })
   }
 
-  await prisma.queueItem.delete({ where: { id } }).catch(() => null)
-
-  // Solo se renumera la cola a la que pertenecía la canción.
-  await renumberQueue(item.streamerId)
+  const removed = await mutateQueue(item.streamerId, async (tx) => {
+    const result = await tx.queueItem.deleteMany({ where: { id, streamerId: item.streamerId } })
+    if (result.count === 0) return false
+    await renumberQueue(item.streamerId, tx)
+    return true
+  })
+  if (!removed) {
+    return NextResponse.json({ error: "La canción no está en la cola" }, { status: 404 })
+  }
 
   return NextResponse.json({ ok: true })
 }

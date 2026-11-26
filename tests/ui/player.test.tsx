@@ -37,27 +37,25 @@ function playerServer(initial: PlayerSong[]) {
     unauthorized: false,
   }
 
+  function currentState() {
+    const upNext = Math.max(0, state.queue.length - 1)
+    const [first] = state.queue
+    return { current: first ? { ...first, upNext } : null, upNext }
+  }
+
   const api = mockApi((call) => {
     if (call.path === "/api/player/current") {
       if (state.unauthorized) return { status: 401, body: { error: "No autorizado" } }
-      const upNext = Math.max(0, state.queue.length - 1)
-      const [first] = state.queue
-      return {
-        body: {
-          current: first ? { ...first, upNext } : null,
-          upNext,
-          savedVolume: state.savedVolume,
-        },
-      }
+      return { body: { ...currentState(), savedVolume: state.savedVolume } }
     }
 
     if (call.path === "/api/player/next") {
       if (state.failNext) return { status: 500, body: { error: "fallo" } }
       if (state.queue[0]?.queueItemId !== call.body.queueItemId) {
-        return { status: 409, body: { error: "Esa canción ya no está en la cola" } }
+        return { status: 409, body: { error: "Esa canción ya no está en la cola", ...currentState() } }
       }
       state.queue.shift()
-      return { body: { ok: true } }
+      return { body: { ok: true, ...currentState() } }
     }
 
     if (call.path === "/api/player/volume") return { body: { ok: true } }
@@ -119,6 +117,7 @@ describe("reproducción automática", () => {
     const { api, state } = playerServer([song(1), song(2)])
     await openPlayer()
     await startPlaying()
+    const reads = api.to("GET", "/api/player/current").length
 
     act(() => thePlayer().emit(STATE.ENDED))
     await tick()
@@ -128,6 +127,7 @@ describe("reproducción automática", () => {
       streamerId: "s1",
     })
     expect(state.queue.map((s) => s.queueItemId)).toEqual(["q2"])
+    expect(api.to("GET", "/api/player/current")).toHaveLength(reads)
     expect(screen.getByText("Canción 2")).toBeInTheDocument()
   })
 
@@ -175,7 +175,7 @@ describe("reproducción automática", () => {
     expect(FakePlayer.instances).toHaveLength(0)
 
     state.queue.push(song(1))
-    await tick(2500)
+    await tick(1000)
 
     const player = thePlayer()
     act(() => player.ready())
@@ -194,7 +194,7 @@ describe("reproducción automática", () => {
     expect(screen.getByText("No hay música en la cola")).toBeInTheDocument()
 
     state.queue.push(song(2))
-    await tick(2500)
+    await tick(1000)
 
     expect(FakePlayer.instances).toHaveLength(1)
     expect(player.loadVideoById).toHaveBeenCalledWith("v2", 0)
@@ -209,10 +209,24 @@ describe("reproducción automática", () => {
     act(() => thePlayer().fail(150))
     await tick()
 
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Canción 1"))
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Añade otra versión"))
     expect(api.to("POST", "/api/player/next")[0].body.queueItemId).toBe("q1")
     expect(thePlayer().loadVideoById).toHaveBeenCalledWith("v2", 0)
     expect(screen.queryByRole("button", { name: "Activar audio" })).not.toBeInTheDocument()
+  })
+
+  it("un error de identificación del sitio no vacía la cola", async () => {
+    const { api } = playerServer([song(1), song(2)])
+    await openPlayer()
+    const player = thePlayer()
+    expect(player.options.playerVars?.origin).toBe(window.location.origin)
+    act(() => player.ready())
+
+    act(() => player.fail(153))
+    await tick(3000)
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("(153)"))
+    expect(api.to("POST", "/api/player/next")).toHaveLength(0)
   })
 
   it("ignora un aviso de fin repetido que llega pegado a la carga de la canción nueva", async () => {

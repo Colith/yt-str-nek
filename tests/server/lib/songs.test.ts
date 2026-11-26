@@ -32,14 +32,14 @@ describe("upsertSong", () => {
     expect(await prisma.song.count()).toBe(1)
   })
 
-  it("si ya está guardada la devuelve sin volver a llamar a YouTube", async () => {
+  it("si ya está guardada vuelve a comprobar los permisos sin duplicarla", async () => {
     const fetchMock = mockYoutubeApi([{ id: "abc", title: "Nueva" }])
     const first = await upsertSong("abc")
 
     const second = await upsertSong("abc")
 
     expect(second?.id).toBe(first?.id)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(await prisma.song.count()).toBe(1)
   })
 

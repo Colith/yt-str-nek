@@ -12,6 +12,7 @@ import {
   signInAsNew,
 } from "../../helpers/factories"
 import { getRequest, jsonRequest, readJson } from "../../helpers/http"
+import { mockYoutubeApi } from "../../helpers/youtube"
 import { signOut } from "../../helpers/session"
 
 beforeEach(resetDatabase)
@@ -123,9 +124,8 @@ describe("POST /api/history (reañadir a la cola)", () => {
     const b = await createUser("streamer")
     await enqueue(a.id, { title: "En cola" })
     const entry = await played(a.id, "Repetir", "pepe")
-    // La canción ya está guardada, así que no hace falta llamar a YouTube
-    const fetchMock = vi.fn()
-    vi.stubGlobal("fetch", fetchMock)
+    const song = await prisma.song.findUniqueOrThrow({ where: { id: entry.songId } })
+    const fetchMock = mockYoutubeApi([{ id: song.youtubeId, title: song.title }])
 
     const res = await reAdd({ id: entry.id })
 
@@ -140,7 +140,18 @@ describe("POST /api/history (reañadir a la cola)", () => {
     expect(await queueTitles(b.id)).toEqual([])
     // Reañadir no borra la entrada del historial
     expect(await historyTitles(a.id)).toEqual(["Repetir"])
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("no reañade desde el historial un video que dejó de permitir su inserción", async () => {
+    const streamer = await signInAsNew("streamer")
+    const entry = await played(streamer.id, "Restringido")
+    const song = await prisma.song.findUniqueOrThrow({ where: { id: entry.songId } })
+    mockYoutubeApi([{ id: song.youtubeId, embeddable: false }])
+
+    expect((await reAdd({ id: entry.id })).status).toBe(422)
+    expect(await queueTitles(streamer.id)).toEqual([])
+    expect(await historyTitles(streamer.id)).toEqual(["Restringido"])
   })
 
   it("respeta el máximo de la cola de ese streamer", async () => {

@@ -39,12 +39,6 @@ describe("proxy", () => {
     expect(destination(res)).toBe("/login?callbackUrl=%2Fmod")
   })
 
-  it("el login se deja ver sin sesión, pero con sesión manda a la página del rol", async () => {
-    expect(destination(await visit("/login"))).toBeNull()
-    expect(destination(await visit("/login", "mod"))).toBe("/mod")
-    expect(destination(await visit("/login", "streamer"))).toBe("/player")
-  })
-
   it("admin entra en todo", async () => {
     expect(destination(await visit("/mod", "admin"))).toBeNull()
     expect(destination(await visit("/player", "admin"))).toBeNull()
@@ -52,16 +46,16 @@ describe("proxy", () => {
     expect(destination(await visit("/settings", "admin"))).toBeNull()
   })
 
-  it("mod entra en el panel y el reproductor, pero no en usuarios", async () => {
+  it("mod entra en el panel y el reproductor, y deja que la página compruebe permisos de usuarios", async () => {
     expect(destination(await visit("/mod", "mod"))).toBeNull()
     expect(destination(await visit("/player", "mod"))).toBeNull()
-    expect(destination(await visit("/users", "mod"))).toBe("/mod")
+    expect(destination(await visit("/users", "mod"))).toBeNull()
   })
 
-  it("streamer entra en el panel (solo su cola) y en el reproductor, pero no en usuarios", async () => {
+  it("streamer entra en el panel (solo su cola) y en el reproductor, y deja que la página compruebe permisos de usuarios", async () => {
     expect(destination(await visit("/player", "streamer"))).toBeNull()
     expect(destination(await visit("/mod", "streamer"))).toBeNull()
-    expect(destination(await visit("/users", "streamer"))).toBe("/player")
+    expect(destination(await visit("/users", "streamer"))).toBeNull()
   })
 
   it("los ajustes son de todos: cada rol entra en los suyos", async () => {
@@ -70,10 +64,10 @@ describe("proxy", () => {
     }
   })
 
-  it("un rol desconocido se trata como streamer", async () => {
+  it("delega la validación del rol a la página", async () => {
     expect(destination(await visit("/player", "inventado"))).toBeNull()
     expect(destination(await visit("/mod", "inventado"))).toBeNull()
-    expect(destination(await visit("/users", "inventado"))).toBe("/player")
+    expect(destination(await visit("/users", "inventado"))).toBeNull()
   })
 
   it("el destino al entrar conserva los parámetros de la página", async () => {
@@ -82,9 +76,8 @@ describe("proxy", () => {
     )
   })
 
-  it("vigila el login y las cuatro zonas protegidas", () => {
+  it("vigila las cuatro zonas protegidas", () => {
     expect(config.matcher).toEqual([
-      "/login",
       "/mod/:path*",
       "/player/:path*",
       "/users/:path*",

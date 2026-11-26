@@ -6,6 +6,7 @@ export interface FakeVideo {
   channel?: string
   duration?: string
   thumbnail?: string
+  embeddable?: boolean
 }
 
 function snippet(video: FakeVideo) {
@@ -58,6 +59,7 @@ export function mockYoutubeApi(
             id: v.id,
             snippet: snippet(v),
             contentDetails: { duration: v.duration ?? "PT3M20S" },
+            status: { embeddable: v.embeddable ?? true },
           })),
       })
     }

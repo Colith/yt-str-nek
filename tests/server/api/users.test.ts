@@ -229,7 +229,7 @@ describe("DELETE /api/users/[id]", () => {
     expect((await remove("no-existe")).status).toBe(404)
   })
 
-  it("no elimina al único administrador aunque lo pida otra sesión de admin", async () => {
+  it("rechaza una sesión cuyo administrador fue degradado", async () => {
     // Sesión de un admin que ya fue degradado: el JWT conserva el rol antiguo.
     const stale = await signInAsNew("admin")
     await prisma.user.update({ where: { id: stale.id }, data: { role: "mod" } })
@@ -237,7 +237,7 @@ describe("DELETE /api/users/[id]", () => {
 
     const res = await remove(lastAdmin.id)
 
-    expect(res.status).toBe(400)
-    expect((await readJson(res)).error).toBe("No se puede eliminar el único administrador")
+    expect(res.status).toBe(403)
+    expect(await prisma.user.count({ where: { role: "admin" } })).toBe(1)
   })
 })

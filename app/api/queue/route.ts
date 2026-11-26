@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server"
 import { requireRoles, PANEL_ACCESS_ROLES } from "@/lib/authorize"
 import { prisma } from "@/lib/prisma"
-import { MAX_QUEUE, nextQueuePosition, upsertSong } from "@/lib/songs"
+import { appendToQueue, MAX_QUEUE, queueItemInclude, queueOrder, upsertSong } from "@/lib/songs"
 import { resolveStreamerId } from "@/lib/streamers"
+import { youtubeVideoError } from "@/lib/youtube"
 import { addToQueueSchema } from "@/lib/validators"
 
 export async function GET(req: Request) {
@@ -17,13 +18,8 @@ export async function GET(req: Request) {
 
   const queue = await prisma.queueItem.findMany({
     where: { streamerId: target.streamerId },
-    include: {
-      song: true,
-      addedBy: { select: { id: true, username: true } },
-    },
-    orderBy: {
-      position: "asc",
-    },
+    include: queueItemInclude,
+    orderBy: queueOrder,
   })
 
   return NextResponse.json({ queue })
@@ -53,14 +49,13 @@ export async function POST(req: Request) {
     )
   }
 
-  if (!process.env.YOUTUBE_API_KEY) {
-    return NextResponse.json(
-      { error: "YOUTUBE_API_KEY no está configurada en el servidor" },
-      { status: 503 }
-    )
+  let song
+  try {
+    song = await upsertSong(youtubeId)
+  } catch (error) {
+    const { message, status } = youtubeVideoError(error)
+    return NextResponse.json({ error: message }, { status })
   }
-
-  const song = await upsertSong(youtubeId)
   if (!song) {
     return NextResponse.json(
       { error: "No se encontró el video en YouTube" },
@@ -68,19 +63,17 @@ export async function POST(req: Request) {
     )
   }
 
-  const item = await prisma.queueItem.create({
-    data: {
-      position: await nextQueuePosition(streamerId),
-      requesterName: requesterName?.trim() || null,
-      addedById: session.id,
-      songId: song.id,
-      streamerId,
-    },
-    include: {
-      song: true,
-      addedBy: { select: { id: true, username: true } },
-    },
+  const item = await appendToQueue(streamerId, {
+    requesterName: requesterName?.trim() || null,
+    addedById: session.id,
+    songId: song.id,
   })
+  if (!item) {
+    return NextResponse.json(
+      { error: `La cola está llena (máx. ${MAX_QUEUE} canciones)` },
+      { status: 400 }
+    )
+  }
 
   return NextResponse.json({ item }, { status: 201 })
 }

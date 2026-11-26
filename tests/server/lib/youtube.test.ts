@@ -68,12 +68,12 @@ describe("getVideoDetails", () => {
     expect((await getVideoDetails("b"))?.durationSec).toBe(45)
   })
 
-  it("devuelve null si el vídeo no existe o la API falla", async () => {
+  it("distingue un vídeo inexistente de una caída de la API", async () => {
     mockYoutubeApi([])
     expect(await getVideoDetails("no-existe")).toBeNull()
 
     vi.stubGlobal("fetch", vi.fn(async () => new Response("error", { status: 500 })))
-    expect(await getVideoDetails("abc")).toBeNull()
+    await expect(getVideoDetails("abc")).rejects.toMatchObject({ status: 500 })
   })
 
   it("falla con un mensaje claro si no hay API key", async () => {
@@ -99,6 +99,7 @@ describe("searchYoutube", () => {
     const search = new URL(String(fetchMock.mock.calls[0][0]))
     expect(search.searchParams.get("q")).toBe("mi búsqueda")
     expect(search.searchParams.get("type")).toBe("video")
+    expect(search.searchParams.get("videoEmbeddable")).toBe("true")
     const details = new URL(String(fetchMock.mock.calls[1][0]))
     expect(details.searchParams.get("id")).toBe("a,b")
   })

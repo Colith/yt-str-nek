@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server"
 import { requireRoles, PANEL_ACCESS_ROLES } from "@/lib/authorize"
 import { prisma } from "@/lib/prisma"
-import { MAX_QUEUE, nextQueuePosition, upsertSong } from "@/lib/songs"
+import { appendToQueue, MAX_QUEUE, upsertSong } from "@/lib/songs"
 import { canAccessStreamer, resolveStreamerId } from "@/lib/streamers"
+import { youtubeVideoError } from "@/lib/youtube"
 
 export async function GET(req: Request) {
   const guard = await requireRoles(PANEL_ACCESS_ROLES)
@@ -42,7 +43,7 @@ export async function POST(req: Request) {
 
   const historyItem = await prisma.historyItem.findUnique({
     where: { id: historyId },
-    include: { song: true },
+    include: { song: { select: { youtubeId: true } } },
   })
   // La canción vuelve a la cola de la que salió, y solo si la sesión puede
   // tocar esa cola: un streamer no reañade del historial de otro.
@@ -51,7 +52,6 @@ export async function POST(req: Request) {
   }
 
   const { streamerId } = historyItem
-
   const queueCount = await prisma.queueItem.count({ where: { streamerId } })
   if (queueCount >= MAX_QUEUE) {
     return NextResponse.json(
@@ -60,24 +60,26 @@ export async function POST(req: Request) {
     )
   }
 
-  const song = await upsertSong(historyItem.song.youtubeId)
-  if (!song) {
-    return NextResponse.json({ error: "El video ya no está disponible" }, { status: 404 })
+  try {
+    if (!await upsertSong(historyItem.song.youtubeId)) {
+      return NextResponse.json({ error: "El video ya no está disponible en YouTube." }, { status: 404 })
+    }
+  } catch (error) {
+    const { message, status } = youtubeVideoError(error)
+    return NextResponse.json({ error: message }, { status })
   }
 
-  const item = await prisma.queueItem.create({
-    data: {
-      position: await nextQueuePosition(streamerId),
-      requesterName: historyItem.requesterName,
-      addedById: session.id,
-      songId: song.id,
-      streamerId,
-    },
-    include: {
-      song: true,
-      addedBy: { select: { id: true, username: true } },
-    },
+  const item = await appendToQueue(streamerId, {
+    requesterName: historyItem.requesterName,
+    addedById: session.id,
+    songId: historyItem.songId,
   })
+  if (!item) {
+    return NextResponse.json(
+      { error: `La cola está llena (máx. ${MAX_QUEUE} canciones)` },
+      { status: 400 }
+    )
+  }
 
   return NextResponse.json({ item }, { status: 201 })
 }

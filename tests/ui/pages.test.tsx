@@ -235,7 +235,13 @@ describe("página de usuarios (/users)", () => {
 })
 
 describe("página de login", () => {
+  it("redirige a un usuario con sesión según su rol actual", async () => {
+    session("streamer")
+    await expect(LoginPage(params())).rejects.toThrow("REDIRECT:/player")
+  })
+
   it("muestra el formulario de acceso", async () => {
+    session(null)
     render((await LoginPage(params())) as ReactElement)
 
     expect(screen.getByLabelText("Usuario")).toBeInTheDocument()

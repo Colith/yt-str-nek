@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
 import { requireRoles, PANEL_ACCESS_ROLES } from "@/lib/authorize"
-import { extractYoutubeId, getVideoDetails, youtubeApiKeys } from "@/lib/youtube"
+import { extractYoutubeId, youtubeVideoError } from "@/lib/youtube"
+
+import { upsertSong } from "@/lib/songs"
 
 const bodySchema = z.object({ url: z.string().trim().min(1) })
 
@@ -23,26 +25,18 @@ export async function POST(req: Request) {
     )
   }
 
-  if (youtubeApiKeys().length === 0) {
-    return NextResponse.json(
-      { error: "YOUTUBE_API_KEY no está configurada en el servidor" },
-      { status: 503 }
-    )
-  }
-
   try {
-    const video = await getVideoDetails(id)
+    const video = await upsertSong(id)
     if (!video) {
       return NextResponse.json(
         { error: "No se encontró el video. Revisa el enlace." },
         { status: 404 }
       )
     }
-    return NextResponse.json({ video })
-  } catch {
-    return NextResponse.json(
-      { error: "No se pudo obtener el video. Intenta de nuevo." },
-      { status: 502 }
-    )
+    const { youtubeId, title, channel, thumbnail, durationSec } = video
+    return NextResponse.json({ video: { youtubeId, title, channel, thumbnail, durationSec } })
+  } catch (error) {
+    const { message, status } = youtubeVideoError(error)
+    return NextResponse.json({ error: message }, { status })
   }
 }

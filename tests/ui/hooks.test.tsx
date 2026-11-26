@@ -78,8 +78,10 @@ describe("useQueue", () => {
     await waitFor(() => expect(ids(result.current.queue)).toEqual(["z"]))
   })
 
-  it("añade una canción a la cola del streamer y recarga", async () => {
-    const api = queueServer({ s1: [item("a")] })
+  it("añade una canción a la cola del streamer sin recargar", async () => {
+    const api = queueServer({ s1: [item("a")] }, (call) =>
+      call.method === "POST" ? { status: 201, body: { item: item("b") } } : undefined
+    )
     const { result } = renderHook(() => useQueue("s1"))
     await waitFor(() => expect(result.current.loading).toBe(false))
 
@@ -91,7 +93,8 @@ describe("useQueue", () => {
       requesterName: "pepe",
     })
     expect(toast.success).toHaveBeenCalledWith("Añadida a la cola")
-    expect(api.to("GET", "/api/queue")).toHaveLength(2)
+    expect(api.to("GET", "/api/queue")).toHaveLength(1)
+    expect(ids(result.current.queue)).toEqual(["a", "b"])
   })
 
   it("con la cola llena no llega a pedir el alta", async () => {
@@ -133,12 +136,61 @@ describe("useQueue", () => {
     expect(ids(result.current.queue)).toEqual(["c", "a", "b"])
     expect(api.to("POST", "/api/queue/reorder")[0].body).toEqual({
       streamerId: "s1",
+      previousIds: ["a", "b", "c"],
       items: [
         { id: "c", position: 1 },
         { id: "a", position: 2 },
         { id: "b", position: 3 },
       ],
     })
+  })
+
+  it("descarta una respuesta en vuelo antes de guardar el nuevo orden", async () => {
+    const a = item("a")
+    const b = item("b")
+    const queues = { s1: [a, b] }
+    queueServer(queues, (call) => {
+      if (call.path !== "/api/queue/reorder") return
+      queues.s1 = [b, a]
+      return { body: { ok: true, queue: queues.s1 } }
+    })
+    const { result } = renderHook(() => useQueue("s1"))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    const fetch = globalThis.fetch
+    let release!: (response: Response) => void
+    const staleQueue = new Promise<Response>((resolve) => { release = resolve })
+    let intercepted = false
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/queue?") && !intercepted) {
+        intercepted = true
+        return staleQueue
+      }
+      return fetch(url, init)
+    })
+
+    let pending!: Promise<void>
+    act(() => { pending = result.current.refresh() })
+    await act(() => result.current.reorder([b, a]))
+    await act(async () => {
+      release(Response.json({ queue: [a, b] }))
+      await pending
+    })
+    expect(ids(result.current.queue)).toEqual(["b", "a"])
+  })
+
+  it("conserva los datos cuando falla una lectura HTTP", async () => {
+    let offline = false
+    queueServer({ s1: [item("a")] }, () =>
+      offline ? { status: 503, body: { error: "Sin conexión" } } : undefined
+    )
+    const { result } = renderHook(() => useQueue("s1"))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    offline = true
+    await act(() => result.current.refresh())
+    expect(ids(result.current.queue)).toEqual(["a"])
+    expect(toast.error).toHaveBeenCalledWith("Error al cargar la cola")
   })
 
   it("si el servidor rechaza el orden, vuelve al que había", async () => {
@@ -152,7 +204,7 @@ describe("useQueue", () => {
     await act(() => result.current.reorder([b, a]))
 
     expect(ids(result.current.queue)).toEqual(["a", "b"])
-    expect(toast.error).toHaveBeenCalledWith("Error al reordenar")
+    expect(toast.error).toHaveBeenCalledWith("no coincide")
   })
 
   it("marcar como reproducida y borrar el historial actúan sobre el streamer", async () => {
@@ -163,7 +215,7 @@ describe("useQueue", () => {
     await act(() => result.current.playNext())
     await act(() => result.current.clearHistory())
 
-    expect(api.to("POST", "/api/queue/next")[0].body).toEqual({ streamerId: "s1" })
+    expect(api.to("POST", "/api/queue/next")[0].body).toEqual({ streamerId: "s1", queueItemId: "a" })
     expect(api.to("DELETE", "/api/history")[0].query.get("streamerId")).toBe("s1")
     expect(toast.success).toHaveBeenCalledWith("Historial borrado")
   })
